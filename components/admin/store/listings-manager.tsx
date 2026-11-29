@@ -174,6 +174,8 @@ export function ListingsManager() {
   const [editorMessage, setEditorMessage] = useState('');
   const [saving, setSaving] = useState(false);
   const [imageBusy, setImageBusy] = useState(false);
+  const [pendingImageFile, setPendingImageFile] = useState<File | null>(null);
+  const [pendingImagePreview, setPendingImagePreview] = useState('');
   const [library, setLibrary] = useState<LibraryMedia[]>([]);
   const [libraryLoaded, setLibraryLoaded] = useState(false);
   const [libraryLoading, setLibraryLoading] = useState(false);
@@ -197,6 +199,13 @@ export function ListingsManager() {
   }, [statusFilter, appliedQuery, page]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!pendingImageFile) { setPendingImagePreview(''); return; }
+    const url = URL.createObjectURL(pendingImageFile);
+    setPendingImagePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [pendingImageFile]);
 
   useEffect(() => {
     apiRequest<StoreConfig>('/api/admin/store/config')
@@ -303,6 +312,7 @@ export function ListingsManager() {
       const url: string = data.url || '';
       setDraft(current => ({ ...current, images: [...current.images, { objectKey: url, previewUrl: url, alt: data.alt || current.title || 'Product image', isPrimary: current.images.length === 0 }] }));
       setEditorMessage('Image uploaded. Save the listing to keep it.');
+      setPendingImageFile(null);
     } catch (e) {
       setEditorError(e instanceof Error ? e.message : 'Image upload failed.');
     } finally { setImageBusy(false); }
@@ -488,7 +498,8 @@ export function ListingsManager() {
 
               <section className="admin-panel">
                 <h3>Images</h3>
-                <label className="form-field">Upload image<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" disabled={imageBusy} onChange={(e: ChangeEvent<HTMLInputElement>) => { const file = e.target.files?.[0]; if (file) void uploadImage(file); e.target.value = ''; }} /></label>
+                <label className="form-field">Upload image<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" disabled={imageBusy} onChange={(e: ChangeEvent<HTMLInputElement>) => { const file = e.target.files?.[0] || null; setPendingImageFile(file); if (file) void uploadImage(file); e.target.value = ''; }} /></label>
+                {pendingImagePreview && <img className="admin-upload-preview" src={pendingImagePreview} alt="Selected image preview" />}
                 {imageBusy && <p className="admin-muted">Uploading image…</p>}
                 <button type="button" className="button secondary small" onClick={() => { const next = !libraryOpen; setLibraryOpen(next); if (next) void loadLibrary(); }}>
                   {libraryOpen ? 'Hide media library' : 'Choose from library'}
