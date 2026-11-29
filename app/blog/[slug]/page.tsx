@@ -1,3 +1,4 @@
+// File: DTECHNURSE-SITE-main/app/blog/[slug]/page.tsx
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { getPublishedArticle, listRelatedArticles } from '@/lib/services/content';
@@ -24,7 +25,26 @@ export async function generateMetadata({ params }: { params: Promise<Params> }) 
   const title = (article.seo_title as string) || (article.title as string);
   const description = (article.seo_description as string) || (article.excerpt as string) || undefined;
   const canonical = typeof article.canonical_url === 'string' && article.canonical_url ? article.canonical_url : `/blog/${slug}`;
-  return { title, description, alternates: { canonical }, openGraph: { title, description, type: 'article', publishedTime: typeof article.published_at === 'string' ? article.published_at : undefined } };
+  const imageUrl = getDisplayImage(article.featured_media_url as string | null | undefined);
+  const imageAlt = (article.featured_media_alt as string | null | undefined) || title;
+  return {
+    title,
+    description,
+    alternates: { canonical },
+    openGraph: {
+      title,
+      description,
+      type: 'article',
+      publishedTime: typeof article.published_at === 'string' ? article.published_at : undefined,
+      images: [{ url: imageUrl, alt: imageAlt }],
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
+      images: [imageUrl],
+    },
+  };
 }
 export default async function ArticlePage({ params }: { params: Promise<Params> }) {
   const { slug } = await params;
