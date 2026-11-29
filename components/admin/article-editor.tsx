@@ -54,6 +54,20 @@ export default function ArticleEditor() {
   const [alt, setAlt] = useState('');
   const [caption, setCaption] = useState('');
   const editorRef = useRef<HTMLDivElement>(null);
+  const savedRangeRef = useRef<Range | null>(null);
+  // Clicking a button outside the article body (e.g. a media library
+  // thumbnail) blurs the contentEditable area and clears its live selection
+  // before the click handler runs, so by the time we go to insert, the
+  // browser has nothing to tell us where the caret was. We keep our own copy
+  // of the last caret position here, updated on every selection change made
+  // inside the editor, and restore it on insert instead of trusting whatever
+  // window.getSelection() happens to report at that moment.
+  const captureSelection = useCallback(() => {
+    const selection = window.getSelection();
+    if (selection?.rangeCount && editorRef.current?.contains(selection.anchorNode)) {
+      savedRangeRef.current = selection.getRangeAt(0).cloneRange();
+    }
+  }, []);
   const fileRef = useRef<HTMLInputElement>(null);
   const autosaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveRef = useRef<((nextStatus?: string) => Promise<void>) | null>(null);
@@ -112,14 +126,39 @@ export default function ArticleEditor() {
   };
   const insertHtml = (html: string) => {
     if (mode === 'source') { setSource(v => `${v}${html}`); return; }
-    editorRef.current?.focus();
+    const editor = editorRef.current;
+    editor?.focus();
     const selection = window.getSelection();
-    if (selection?.rangeCount && editorRef.current?.contains(selection.anchorNode)) {
-      const range = selection.getRangeAt(0); range.deleteContents(); const fragment = range.createContextualFragment(html); const last = fragment.lastChild; range.insertNode(fragment); if (last) { range.setStartAfter(last); range.collapse(true); selection.removeAllRanges(); selection.addRange(range); }
-    } else editorRef.current?.insertAdjacentHTML('beforeend', html);
-    if (editorRef.current) setSource(editorRef.current.innerHTML);
+    // Prefer a genuinely live selection inside the editor; otherwise fall
+    // back to the last caret position we captured before focus moved away.
+    const liveRange = selection?.rangeCount && editor?.contains(selection.anchorNode) ? selection.getRangeAt(0) : null;
+    const savedRange = savedRangeRef.current;
+    const restoreRange = liveRange ?? (savedRange && editor?.contains(savedRange.startContainer) ? savedRange : null);
+    if (restoreRange && selection) {
+      selection.removeAllRanges();
+      selection.addRange(restoreRange);
+      const range = selection.getRangeAt(0);
+      range.deleteContents(); const fragment = range.createContextualFragment(html); const last = fragment.lastChild; range.insertNode(fragment);
+      if (last) { range.setStartAfter(last); range.collapse(true); selection.removeAllRanges(); selection.addRange(range); savedRangeRef.current = range.cloneRange(); }
+    } else {
+      editor?.insertAdjacentHTML('beforeend', html);
+      captureSelection();
+    }
+    if (editor) setSource(editor.innerHTML);
   };
-  const command = (name: string, value?: string) => { if (mode !== 'visual') return; editorRef.current?.focus(); document.execCommand(name, false, value); if (editorRef.current) setSource(editorRef.current.innerHTML); };
+  const command = (name: string, value?: string) => {
+    if (mode !== 'visual') return;
+    const editor = editorRef.current;
+    editor?.focus();
+    const selection = window.getSelection();
+    const liveRange = selection?.rangeCount && editor?.contains(selection.anchorNode) ? selection.getRangeAt(0) : null;
+    const savedRange = savedRangeRef.current;
+    const restoreRange = liveRange ?? (savedRange && editor?.contains(savedRange.startContainer) ? savedRange : null);
+    if (!liveRange && restoreRange && selection) { selection.removeAllRanges(); selection.addRange(restoreRange); }
+    document.execCommand(name, false, value);
+    captureSelection();
+    if (editor) setSource(editor.innerHTML);
+  };
   const changeMode = (next: 'visual' | 'source' | 'preview') => {
     if (mode === 'visual' && editorRef.current) setSource(editorRef.current.innerHTML);
     if (next === 'visual' && editorRef.current) editorRef.current.innerHTML = source;
@@ -244,7 +283,7 @@ export default function ArticleEditor() {
       <label className="admin-field">URL slug<div className="admin-slug-field"><span>/blog/</span><input value={slug} maxLength={180} onChange={e => { setSlugTouched(true); setSlug(slugify(e.target.value)); }} placeholder="article-url" /></div></label>
       <label className="admin-field">Excerpt<textarea value={excerpt} maxLength={500} rows={3} onChange={e => setExcerpt(e.target.value)} placeholder="A short summary for article cards and search results" /></label>
       <div className="admin-editor-toolbar" role="toolbar" aria-label="Article formatting"><button type="button" onClick={() => command('bold')}><b>B</b></button><button type="button" onClick={() => command('italic')}><i>I</i></button><button type="button" onClick={() => command('underline')}><u>U</u></button><button type="button" onClick={() => command('formatBlock','h2')}>H2</button><button type="button" onClick={() => command('formatBlock','h3')}>H3</button><button type="button" onClick={() => command('insertUnorderedList')}>• List</button><button type="button" onClick={() => command('insertOrderedList')}>1. List</button><button type="button" onClick={() => { const url = window.prompt('Enter a link URL'); if (url && /^https?:\/\//i.test(url)) command('createLink', url); }}>Link</button><button type="button" onClick={() => command('formatBlock','blockquote')}>Quote</button><button type="button" onClick={() => command('undo')}>Undo</button><button type="button" onClick={() => command('redo')}>Redo</button><button type="button" onClick={() => changeMode('visual')}>Visual</button><button type="button" onClick={() => changeMode('source')}>HTML</button><button type="button" onClick={() => changeMode('preview')}>Preview</button></div>
-      {mode === 'visual' && <div ref={editorRef} className="admin-rich-editor" contentEditable suppressContentEditableWarning role="textbox" aria-label="Article body editor" aria-multiline="true" onInput={e => setSource(e.currentTarget.innerHTML)} data-placeholder="Start writing your article here. Use the toolbar to format headings, lists, links and quotes." />}
+      {mode === 'visual' && <div ref={editorRef} className="admin-rich-editor" contentEditable suppressContentEditableWarning role="textbox" aria-label="Article body editor" aria-multiline="true" onInput={e => setSource(e.currentTarget.innerHTML)} onKeyUp={captureSelection} onMouseUp={captureSelection} onBlur={captureSelection} data-placeholder="Start writing your article here. Use the toolbar to format headings, lists, links and quotes." />}
       {mode === 'source' && <textarea className="admin-source-editor" aria-label="HTML source editor" value={source} onChange={e => setSource(e.target.value)} spellCheck={false} />}
       {mode === 'preview' && <article className="admin-article-preview"><h1>{title || 'Untitled article'}</h1>{excerpt && <p className="admin-preview-excerpt">{excerpt}</p>}<div dangerouslySetInnerHTML={{ __html: source }} /></article>}
       <div className="admin-editor-meta"><span>{words} words</span><span>About {readingMinutes} min read</span><span>Status: {status}</span></div>
