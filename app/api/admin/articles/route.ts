@@ -54,11 +54,12 @@ export async function POST(request: Request) {
   if (!title || !slug) return jsonError('Title and a valid slug are required.', 400);
   const id = randomUUID();
   try {
+    // Revision history now lives in the admin's own browser (localStorage,
+    // see article-editor.tsx) instead of the article_revisions table.
     const articleInsert = db.prepare("INSERT INTO articles (id, slug, title, excerpt, body_html, status, author_id, editor_id, featured_media_id, seo_title, seo_description, canonical_url, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'published' THEN CURRENT_TIMESTAMP WHEN ? = 'scheduled' THEN ? ELSE NULL END, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)").bind(id, slug, title, excerpt, html, status, auth.user.id, editorId, featuredMediaId, seoTitle, seoDescription, canonicalUrl, status, status, scheduledAt);
-    const revisionInsert = db.prepare('INSERT INTO article_revisions (id, article_id, title, excerpt, body_html, changed_by) VALUES (?, ?, ?, ?, ?, ?)').bind(randomUUID(), id, title, excerpt, html, auth.user.id);
     const categoryStatements = categoryIds.map(categoryId => db.prepare('INSERT OR IGNORE INTO article_category_links (article_id, category_id) VALUES (?, ?)').bind(id, categoryId));
-    if (db.batch) await db.batch([articleInsert, revisionInsert, ...categoryStatements]);
-    else { await articleInsert.run(); await revisionInsert.run(); for (const statement of categoryStatements) await statement.run(); }
+    if (db.batch) await db.batch([articleInsert, ...categoryStatements]);
+    else { await articleInsert.run(); for (const statement of categoryStatements) await statement.run(); }
     return Response.json({ id, slug, status, scheduledAt }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
   } catch {
     return jsonError('Could not save the article. Check whether the slug is already in use and that migrations have been applied.', 409);
