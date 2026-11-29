@@ -24,7 +24,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'settings', label: 'Settings' },
 ];
 
-type Stats = { published: number; drafts: number; scheduled: number; categories: number; revisions: number };
+type Stats = { published: number; drafts: number; scheduled: number; categories: number };
 export default function AdminDashboard() {
   const [tab, setTab] = useState<Tab>('articles');
   const [stats, setStats] = useState<Stats | null>(null);
@@ -46,7 +46,6 @@ export default function AdminDashboard() {
           <div className="admin-stat-card"><span>Drafts</span><strong>{stats.drafts}</strong></div>
           <div className="admin-stat-card"><span>Scheduled</span><strong>{stats.scheduled}</strong></div>
           <div className="admin-stat-card"><span>Categories</span><strong>{stats.categories}</strong></div>
-          <div className="admin-stat-card"><span>Saved revisions</span><strong>{stats.revisions}</strong></div>
         </> : <p className="admin-muted">{statsError || 'Loading live content statistics…'}</p>}
       </section>
       <div className="admin-dashboard-quick-links"><Link className="button secondary" href="/admin/resources">Manage resources</Link></div>
