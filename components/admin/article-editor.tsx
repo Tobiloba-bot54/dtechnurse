@@ -9,6 +9,16 @@ type Media = { id: string; public_url: string; alt_text: string; caption: string
 type EditorProfile = { id: string; display_name: string; status: string };
 const toLocalDateTime = (value: string) => { const date = new Date(value); if (Number.isNaN(date.getTime())) return ''; const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000); return local.toISOString().slice(0, 16); };
 const slugify = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 180);
+// The browser throws a bare "Failed to fetch" when a request never reaches the
+// server at all (offline, DNS/CORS failure, or the function crashed before
+// responding) — that's different from an API error with a real message, so we
+// reword it into something a person can act on instead of a cryptic string.
+const describeError = (e: unknown, fallback: string) => {
+  if (e instanceof TypeError && /failed to fetch/i.test(e.message)) {
+    return 'Could not reach the server. Check your internet connection, then try again — if it keeps happening the API may be down.';
+  }
+  return e instanceof Error && e.message ? e.message : fallback;
+};
 
 export default function ArticleEditor() {
   const [articles, setArticles] = useState<Article[]>([]);
@@ -65,19 +75,19 @@ export default function ArticleEditor() {
       setMedia(data.media || []);
       setMediaLoaded(true);
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not load the media library.');
+      setNotice(describeError(e, 'Could not load the media library.'));
     } finally {
       setMediaLoading(false);
     }
   }, [mediaLoaded]);
-  useEffect(() => { loadArticles().catch(e => setNotice(e instanceof Error ? e.message : 'Could not load articles.')); }, [loadArticles]);
+  useEffect(() => { loadArticles().catch(e => setNotice(describeError(e, 'Could not load articles.'))); }, [loadArticles]);
   useEffect(() => {
     if (!uploadFile) { setUploadPreview(''); return; }
     const url = URL.createObjectURL(uploadFile);
     setUploadPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [uploadFile]);
-  useEffect(() => { fetch('/api/admin/categories', { cache: 'no-store' }).then(async r => { const data = await r.json(); if (!r.ok) throw new Error(data.error || 'Could not load categories.'); setCategories(data.categories || []); }).catch(e => setNotice(e instanceof Error ? e.message : 'Could not load categories.')); }, []);
+  useEffect(() => { fetch('/api/admin/categories', { cache: 'no-store' }).then(async r => { const data = await r.json(); if (!r.ok) throw new Error(data.error || 'Could not load categories.'); setCategories(data.categories || []); }).catch(e => setNotice(describeError(e, 'Could not load categories.'))); }, []);
   useEffect(() => {
     fetch('/api/admin/editors', { cache: 'no-store' }).then(r => r.json()).then(data => setEditors(data.editors || [])).catch(() => {});
   }, []);
@@ -97,7 +107,7 @@ export default function ArticleEditor() {
       setSelectedId(a.id); setTitle(a.title); setSlug(a.slug); setSlugTouched(true); setExcerpt(a.excerpt || ''); setStatus(a.status); setSeoTitle(a.seo_title || ''); setSeoDescription(a.seo_description || ''); setCanonicalUrl(a.canonical_url || ''); setFeaturedMediaId(a.featured_media_id || ''); setEditorId(a.editor_id || ''); setSource(a.body_html || ''); setCategoryIds(a.category_ids || []); setScheduledAt(a.published_at ? toLocalDateTime(a.published_at) : ''); setRevisions([]); setRevisionsOpen(false);
       if (editorRef.current) editorRef.current.innerHTML = a.body_html || '';
       setMode('visual'); setNotice(`Loaded “${a.title}”.`); setNewsletterNotice('');
-    } catch (e) { setNotice(e instanceof Error ? e.message : 'Could not load article.'); }
+    } catch (e) { setNotice(describeError(e, 'Could not load article.')); }
     finally { setBusy(false); }
   };
   const insertHtml = (html: string) => {
@@ -130,7 +140,7 @@ export default function ArticleEditor() {
         return exists ? current.map(article => article.id === savedArticle.id ? { ...article, ...savedArticle } : article) : [savedArticle, ...current].slice(0, 100);
       });
       setNotice(nextStatus === 'published' ? 'Article published.' : nextStatus === 'scheduled' ? 'Article scheduled successfully.' : 'Draft saved successfully.');
-    } catch (e) { setNotice(e instanceof Error ? e.message : 'Save failed.'); }
+    } catch (e) { setNotice(describeError(e, 'Save failed.')); }
     finally { setBusy(false); }
   };
   saveRef.current = save;
@@ -142,7 +152,7 @@ export default function ArticleEditor() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Could not load revision history.');
       setRevisions(data.revisions || []);
-    } catch (e) { setNotice(e instanceof Error ? e.message : 'Could not load revision history.'); }
+    } catch (e) { setNotice(describeError(e, 'Could not load revision history.')); }
   };
   const restoreRevision = async (revisionId: string) => {
     if (!selectedId || !window.confirm('Restore this earlier version? Your current version will first be saved in revision history.')) return;
@@ -155,7 +165,7 @@ export default function ArticleEditor() {
       if (editorRef.current) editorRef.current.innerHTML = data.article.body_html || '';
       setNotice('Revision restored. Save changes when you are ready.');
       await loadRevisions();
-    } catch (e) { setNotice(e instanceof Error ? e.message : 'Could not restore revision.'); }
+    } catch (e) { setNotice(describeError(e, 'Could not restore revision.')); }
     finally { setBusy(false); }
   };
   const deleteArticle = async () => {
@@ -170,7 +180,7 @@ export default function ArticleEditor() {
       setArticles(current => current.filter(article => article.id !== selectedId));
       reset();
       setNotice('Article permanently deleted.');
-    } catch (e) { setNotice(e instanceof Error ? e.message : 'Delete failed.'); }
+    } catch (e) { setNotice(describeError(e, 'Delete failed.')); }
     finally { setBusy(false); }
   };
   useEffect(() => {
@@ -192,7 +202,7 @@ export default function ArticleEditor() {
       if (!response.ok) throw new Error(data.error || 'Upload failed.');
       await loadMedia(true); insertHtml(`<figure><img src="${String(data.url).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" alt="${String(data.alt || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" loading="lazy" />${data.caption ? `<figcaption>${String(data.caption).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</figcaption>` : ''}</figure><p></p>`);
       setUploadFile(null); setUploadPreview(''); setAlt(''); setCaption(''); if (fileRef.current) fileRef.current.value = ''; setNotice('Image uploaded and inserted into the article. Save the article to keep the change.');
-    } catch (e) { setNotice(e instanceof Error ? e.message : 'Upload failed.'); }
+    } catch (e) { setNotice(describeError(e, 'Upload failed.')); }
     finally { setBusy(false); }
   };
   const sendAsNewsletter = async () => {
@@ -214,7 +224,7 @@ export default function ArticleEditor() {
       if (!sendResponse.ok) throw new Error(sendData.error || 'Could not send the newsletter.');
       setNewsletterNotice(`Sent to ${sendData.sent} of ${sendData.total} subscribers${sendData.failed ? ` (${sendData.failed} failed)` : ''}.`);
     } catch (e) {
-      setNewsletterNotice(e instanceof Error ? e.message : 'Could not send the newsletter.');
+      setNewsletterNotice(describeError(e, 'Could not send the newsletter.'));
     } finally {
       setSendingNewsletter(false);
     }
