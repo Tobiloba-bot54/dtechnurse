@@ -9,7 +9,15 @@ import { cleanText, jsonError } from '@/lib/server/validation';
 export const runtime = 'nodejs';
 const safeHtml = (html: string) => sanitizeHtml(html.slice(0, 200000), {
   allowedTags: [...sanitizeHtml.defaults.allowedTags, 'img', 'h1', 'h2', 'h3', 'h4', 'figure', 'figcaption', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr'],
-  allowedAttributes: { ...sanitizeHtml.defaults.allowedAttributes, '*': ['class'], a: ['href', 'name', 'target', 'rel'], img: ['src', 'alt', 'title', 'width', 'height', 'loading'] },
+  allowedAttributes: { ...sanitizeHtml.defaults.allowedAttributes, '*': ['class'], a: ['href', 'name', 'target', 'rel'], img: ['src', 'alt', 'title', 'width', 'height', 'loading', 'style'], figure: ['style'] },
+  // The Tiptap Figure node expresses image width and alignment as inline
+  // style (e.g. `width: 60%; max-width: 100%` on <img>, `text-align:
+  // center` on <figure>) — whitelist just those properties/values rather
+  // than opening up `style` generally.
+  allowedStyles: {
+    img: { width: [/^\d{1,3}%$/], 'max-width': [/^100%$/] },
+    figure: { 'text-align': [/^(left|center|right)$/] },
+  },
   allowedSchemes: ['http', 'https', 'mailto'],
 });
 
