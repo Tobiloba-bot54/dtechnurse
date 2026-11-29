@@ -40,6 +40,7 @@ export default function ArticleEditor() {
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadPreview, setUploadPreview] = useState('');
   const [alt, setAlt] = useState('');
   const [caption, setCaption] = useState('');
   const editorRef = useRef<HTMLDivElement>(null);
@@ -70,6 +71,12 @@ export default function ArticleEditor() {
     }
   }, [mediaLoaded]);
   useEffect(() => { loadArticles().catch(e => setNotice(e instanceof Error ? e.message : 'Could not load articles.')); }, [loadArticles]);
+  useEffect(() => {
+    if (!uploadFile) { setUploadPreview(''); return; }
+    const url = URL.createObjectURL(uploadFile);
+    setUploadPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [uploadFile]);
   useEffect(() => { fetch('/api/admin/categories', { cache: 'no-store' }).then(async r => { const data = await r.json(); if (!r.ok) throw new Error(data.error || 'Could not load categories.'); setCategories(data.categories || []); }).catch(e => setNotice(e instanceof Error ? e.message : 'Could not load categories.')); }, []);
   useEffect(() => {
     fetch('/api/admin/editors', { cache: 'no-store' }).then(r => r.json()).then(data => setEditors(data.editors || [])).catch(() => {});
@@ -184,7 +191,7 @@ export default function ArticleEditor() {
       const response = await fetch('/api/admin/media', { method: 'POST', body: form }); const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Upload failed.');
       await loadMedia(true); insertHtml(`<figure><img src="${String(data.url).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" alt="${String(data.alt || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" loading="lazy" />${data.caption ? `<figcaption>${String(data.caption).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</figcaption>` : ''}</figure><p></p>`);
-      setUploadFile(null); setAlt(''); setCaption(''); if (fileRef.current) fileRef.current.value = ''; setNotice('Image uploaded and inserted into the article. Save the article to keep the change.');
+      setUploadFile(null); setUploadPreview(''); setAlt(''); setCaption(''); if (fileRef.current) fileRef.current.value = ''; setNotice('Image uploaded and inserted into the article. Save the article to keep the change.');
     } catch (e) { setNotice(e instanceof Error ? e.message : 'Upload failed.'); }
     finally { setBusy(false); }
   };
@@ -232,7 +239,7 @@ export default function ArticleEditor() {
       {mode === 'preview' && <article className="admin-article-preview"><h1>{title || 'Untitled article'}</h1>{excerpt && <p className="admin-preview-excerpt">{excerpt}</p>}<div dangerouslySetInnerHTML={{ __html: source }} /></article>}
       <div className="admin-editor-meta"><span>{words} words</span><span>About {readingMinutes} min read</span><span>Status: {status}</span></div>
       <div className="admin-editor-grid"><section className="admin-panel"><h3>Media library</h3><p className="admin-muted">Select an existing image to insert it at the current cursor position.</p>{!mediaLoaded && <button type="button" className="button secondary small" disabled={mediaLoading} onClick={() => loadMedia()}>{mediaLoading ? 'Loading media…' : 'Load media library'}</button>}<div className="admin-media-grid">{media.map(m => <button type="button" key={m.id} title={m.alt_text || 'Insert image'} onClick={() => insertHtml(`<figure><img src="${m.public_url.replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" alt="${(m.alt_text || '').replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" loading="lazy" />${m.caption ? `<figcaption>${m.caption.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</figcaption>` : ''}</figure><p></p>`)}><img src={m.public_url} alt={m.alt_text || ''} /><span>{m.alt_text || 'Untitled image'}</span></button>)}</div>
-        <div className="admin-upload-form"><label className="admin-field">Upload image<input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={e => setUploadFile(e.target.files?.[0] || null)} /></label><label className="admin-field">Alternative text<input value={alt} onChange={e => setAlt(e.target.value)} maxLength={300} placeholder="Describe the image for accessibility" /></label><label className="admin-field">Caption<input value={caption} onChange={e => setCaption(e.target.value)} maxLength={500} placeholder="Optional image caption" /></label><button type="button" className="button secondary small" disabled={busy || !uploadFile} onClick={upload}>Upload and insert image</button></div>
+        <div className="admin-upload-form"><label className="admin-field">Upload image<input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={e => setUploadFile(e.target.files?.[0] || null)} /></label>{uploadPreview && <img className="admin-upload-preview" src={uploadPreview} alt="Selected image preview" />}<label className="admin-field">Alternative text<input value={alt} onChange={e => setAlt(e.target.value)} maxLength={300} placeholder="Describe the image for accessibility" /></label><label className="admin-field">Caption<input value={caption} onChange={e => setCaption(e.target.value)} maxLength={500} placeholder="Optional image caption" /></label><button type="button" className="button secondary small" disabled={busy || !uploadFile} onClick={upload}>Upload and insert image</button></div>
       </section><section className="admin-panel"><h3>Featured image</h3><p className="admin-muted">Choose an image for article cards and social previews. This does not replace images in the article body.</p><select value={featuredMediaId} onFocus={() => { if (!mediaLoaded) void loadMedia(); }} onChange={e => setFeaturedMediaId(e.target.value)}><option value="">{mediaLoaded ? 'No featured image' : 'Load images to choose'}</option>{media.map(m => <option key={m.id} value={m.id}>{m.alt_text || m.public_url.split('/').pop()}</option>)}</select>{featuredMediaId && media.find(m => m.id === featuredMediaId) && <img className="admin-featured-preview" src={media.find(m => m.id === featuredMediaId)?.public_url} alt={media.find(m => m.id === featuredMediaId)?.alt_text || ''} />}</section>
       <section className="admin-panel"><h3>Editor</h3><p className="admin-muted">Choose which editor's byline appears on this article. Manage editors from the Editors tab.</p><select value={editorId} onChange={e => setEditorId(e.target.value)}><option value="">No editor assigned</option>{editors.map(ed => <option key={ed.id} value={ed.id}>{ed.display_name}{ed.status === 'hidden' ? ' (hidden)' : ''}</option>)}</select></section></div>
       <div className="admin-editor-grid admin-editor-extra-grid">
