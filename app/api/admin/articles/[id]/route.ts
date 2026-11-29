@@ -59,15 +59,18 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (status === 'scheduled' && !scheduledAt) return jsonError('Choose a valid scheduled publication date and time.', 400);
   if (status === 'scheduled' && scheduledAt && Date.parse(scheduledAt) <= Date.now()) return jsonError('Scheduled publication must be in the future.', 400);
   if (!title || !slug) return jsonError('Title and a valid slug are required.', 400);
+  // Revision history now lives in the admin's own browser (localStorage,
+  // see article-editor.tsx) instead of the article_revisions table — no
+  // server-side snapshot is taken on save at all.
   try {
     const update = db.prepare("UPDATE articles SET slug = ?, title = ?, excerpt = ?, body_html = ?, status = ?, featured_media_id = ?, editor_id = ?, seo_title = ?, seo_description = ?, canonical_url = ?, published_at = CASE WHEN ? = 'published' THEN CURRENT_TIMESTAMP WHEN ? = 'scheduled' THEN ? ELSE NULL END, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
       .bind(slug, title, excerpt, html, status, featuredMediaId, editorId, seoTitle, seoDescription, canonicalUrl, status, status, scheduledAt, id);
-    const revision = db.prepare('INSERT INTO article_revisions (id, article_id, title, excerpt, body_html, changed_by) VALUES (?, ?, ?, ?, ?, ?)').bind(randomUUID(), id, title, excerpt, html, auth.user.id);
     const audit = db.prepare('INSERT INTO admin_audit_log (id, actor_user_id, action, resource_type, resource_id) VALUES (?, ?, ?, ?, ?)').bind(randomUUID(), auth.user.id, `article.${status === 'published' ? 'publish' : 'update'}`, 'article', id);
     const clearCategories = db.prepare('DELETE FROM article_category_links WHERE article_id = ?').bind(id);
     const addCategories = categoryIds.map(categoryId => db.prepare('INSERT OR IGNORE INTO article_category_links (article_id, category_id) VALUES (?, ?)').bind(id, categoryId));
-    if (db.batch) await db.batch([update, revision, audit, clearCategories, ...addCategories]);
-    else { await update.run(); await revision.run(); await audit.run(); await clearCategories.run(); for (const statement of addCategories) await statement.run(); }
+    const statements = [update, audit, clearCategories, ...addCategories];
+    if (db.batch) await db.batch(statements);
+    else for (const statement of statements) await statement.run();
     return Response.json({ id, slug, status, scheduledAt }, { headers: { 'Cache-Control': 'no-store' } });
   } catch {
     return jsonError('Could not update the article. Check whether the slug is already in use and whether migrations are current.', 409);
