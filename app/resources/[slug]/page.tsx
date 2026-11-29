@@ -1,10 +1,24 @@
+// File: DTECHNURSE-SITE-main/app/resources/[slug]/page.tsx
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { getPublicResource, listPublicResources } from '@/lib/services/resources';
 import ResourceAction from '@/components/resources/resource-action';
 import { getDisplayImage } from '@/lib/media';
 export const revalidate = 60;
-export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) { const { slug } = await params; const resource = await getPublicResource(slug); return { title: resource?.title ?? 'Resource', description: resource?.excerpt ?? 'Downloadable DTECHNURSE resource.' }; }
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const resource = await getPublicResource(slug);
+  const title = resource?.title ?? 'Resource';
+  const description = resource?.excerpt ?? 'Downloadable DTECHNURSE resource.';
+  const imageUrl = getDisplayImage(resource?.featured_media_url);
+  const imageAlt = resource?.featured_media_alt || title;
+  return {
+    title,
+    description,
+    openGraph: { title, description, type: 'article', images: [{ url: imageUrl, alt: imageAlt }] },
+    twitter: { card: 'summary_large_image', title, description, images: [imageUrl] },
+  };
+}
 export default async function ResourceDetailPage({ params, searchParams }: { params: Promise<{ slug: string }>; searchParams: Promise<{ download?: string; purchase?: string }> }) {
   const { slug } = await params; const query = await searchParams; const resource = await getPublicResource(slug); if (!resource) notFound();
   const related = (await listPublicResources({ category: resource.category_slug ?? undefined, limit: 4 }).catch(() => [])).filter(item => item.id !== resource.id).slice(0, 3);
