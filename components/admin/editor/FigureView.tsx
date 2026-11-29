@@ -2,7 +2,7 @@
 
 import { useCallback, useRef, useState } from 'react';
 import { NodeViewWrapper, NodeViewContent, type NodeViewProps } from '@tiptap/react';
-import { AlignLeft, AlignCenter, AlignRight, Maximize2, GripVertical } from 'lucide-react';
+import { AlignLeft, AlignCenter, AlignRight, Maximize2, GripVertical, Trash2 } from 'lucide-react';
 
 const ALIGN_OPTIONS = [
   { value: 'left', icon: AlignLeft, title: 'Align left' },
@@ -11,7 +11,7 @@ const ALIGN_OPTIONS = [
   { value: 'full', icon: Maximize2, title: 'Full width' },
 ] as const;
 
-export function FigureView({ node, updateAttributes, selected }: NodeViewProps) {
+export function FigureView({ node, updateAttributes, selected, deleteNode }: NodeViewProps) {
   const { src, alt, width, align } = node.attrs;
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [resizing, setResizing] = useState(false);
@@ -63,7 +63,7 @@ export function FigureView({ node, updateAttributes, selected }: NodeViewProps) 
             <GripVertical size={13} />
           </div>
 
-          {/* Alignment toolbar — shown on hover/select */}
+          {/* Alignment + remove toolbar — shown on hover/select */}
           <div contentEditable={false} className="tiptap-figure-toolbar">
             {ALIGN_OPTIONS.map(({ value, icon: Icon, title }) => (
               <button
@@ -76,6 +76,17 @@ export function FigureView({ node, updateAttributes, selected }: NodeViewProps) 
                 <Icon size={13} />
               </button>
             ))}
+            <span className="tiptap-figure-toolbar-divider" />
+            <button
+              type="button"
+              title="Remove image"
+              className="tiptap-figure-remove"
+              onClick={() => {
+                if (window.confirm('Remove this image from the article?')) deleteNode();
+              }}
+            >
+              <Trash2 size={13} />
+            </button>
           </div>
 
           <img src={src} alt={alt || ''} draggable={false} />
