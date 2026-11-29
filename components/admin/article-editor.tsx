@@ -97,7 +97,11 @@ export default function ArticleEditor() {
     if (!sibling) return;
     if (direction === -1) anchorBlock.parentElement.insertBefore(anchorBlock, sibling);
     else anchorBlock.parentElement.insertBefore(sibling, anchorBlock);
-    anchorBlock.scrollIntoView({ block: 'nearest' });
+    // Centered + smooth so the marked block is unmistakably visible after
+    // every move — the Move up/down buttons live below the article body, so
+    // without this a person has to manually scroll back up each time just to
+    // confirm the move actually happened.
+    anchorBlock.scrollIntoView({ block: 'center', behavior: 'smooth' });
     if (editorRef.current) setSource(editorRef.current.innerHTML);
   };
   const fileRef = useRef<HTMLInputElement>(null);
@@ -164,6 +168,15 @@ export default function ArticleEditor() {
     // mobile browsers where Range restoration is unreliable. Prefer it.
     if (anchorBlock && editor?.contains(anchorBlock)) {
       anchorBlock.insertAdjacentHTML('afterend', html);
+      // The paragraph that was marked stays exactly where it was — it's the
+      // newly inserted image the person actually wants to keep adjusting
+      // next, so re-mark THAT (instead of leaving the old paragraph marked)
+      // and scroll it clearly into view. Without this, Move up/Move down
+      // would silently keep moving the paragraph around while the image
+      // never budged — confusing, since nothing visibly changes about it.
+      const inserted = anchorBlock.nextElementSibling as HTMLElement | null;
+      markAnchorBlock(inserted ?? anchorBlock);
+      inserted?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       if (editor) setSource(editor.innerHTML);
       return;
     }
@@ -326,7 +339,7 @@ export default function ArticleEditor() {
       <label className="admin-field">Excerpt<textarea value={excerpt} maxLength={500} rows={3} onChange={e => setExcerpt(e.target.value)} placeholder="A short summary for article cards and search results" /></label>
       <div className="admin-editor-toolbar" role="toolbar" aria-label="Article formatting"><button type="button" onClick={() => command('bold')}><b>B</b></button><button type="button" onClick={() => command('italic')}><i>I</i></button><button type="button" onClick={() => command('underline')}><u>U</u></button><button type="button" onClick={() => command('formatBlock','h2')}>H2</button><button type="button" onClick={() => command('formatBlock','h3')}>H3</button><button type="button" onClick={() => command('insertUnorderedList')}>• List</button><button type="button" onClick={() => command('insertOrderedList')}>1. List</button><button type="button" onClick={() => { const url = window.prompt('Enter a link URL'); if (url && /^https?:\/\//i.test(url)) command('createLink', url); }}>Link</button><button type="button" onClick={() => command('formatBlock','blockquote')}>Quote</button><button type="button" onClick={() => command('undo')}>Undo</button><button type="button" onClick={() => command('redo')}>Redo</button><button type="button" onClick={() => changeMode('visual')}>Visual</button><button type="button" onClick={() => changeMode('source')}>HTML</button><button type="button" onClick={() => changeMode('preview')}>Preview</button></div>
       {mode === 'visual' && <div ref={editorRef} className="admin-rich-editor" contentEditable suppressContentEditableWarning role="textbox" aria-label="Article body editor" aria-multiline="true" onInput={e => setSource(e.currentTarget.innerHTML)} onKeyUp={captureSelection} onMouseUp={captureSelection} onBlur={captureSelection} onClick={handleEditorClick} data-placeholder="Start writing your article here. Use the toolbar to format headings, lists, links and quotes." />}
-      {mode === 'visual' && <p className="admin-muted admin-anchor-hint">{anchorBlock ? 'A paragraph is marked (outlined below) — inserted images go right after it. Use Move up / Move down to reposition it.' : 'Tap any paragraph or image in the article to mark where the next inserted image should go.'}</p>}
+      {mode === 'visual' && <p className="admin-muted admin-anchor-hint">{anchorBlock ? 'The outlined block below is marked. After you insert an image, the image itself becomes the mark — use Move up / Move down (in the Media library panel) to nudge it further, or tap a different paragraph first to insert somewhere else.' : 'Tap any paragraph or image in the article to mark where the next inserted image should go.'}</p>}
       {mode === 'source' && <textarea className="admin-source-editor" aria-label="HTML source editor" value={source} onChange={e => setSource(e.target.value)} spellCheck={false} />}
       {mode === 'preview' && <article className="admin-article-preview"><h1>{title || 'Untitled article'}</h1>{excerpt && <p className="admin-preview-excerpt">{excerpt}</p>}<div dangerouslySetInnerHTML={{ __html: source }} /></article>}
       <div className="admin-editor-meta"><span>{words} words</span><span>About {readingMinutes} min read</span><span>Status: {status}</span></div>
