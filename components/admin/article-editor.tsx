@@ -10,6 +10,30 @@ type Media = { id: string; public_url: string; alt_text: string; caption: string
 type EditorProfile = { id: string; display_name: string; status: string };
 const toLocalDateTime = (value: string) => { const date = new Date(value); if (Number.isNaN(date.getTime())) return ''; const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000); return local.toISOString().slice(0, 16); };
 const slugify = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 180);
+// Revision history lives in this browser's localStorage, keyed per
+// article, instead of a server table — it won't follow you to another
+// device/browser, but it's instant (no network round trip) and doesn't
+// grow a shared database table from routine autosaving.
+const REVISIONS_KEY = (articleId: string) => `dtechnurse:article-revisions:${articleId}`;
+const MAX_LOCAL_REVISIONS = 30;
+const REVISION_THROTTLE_MS = 5 * 60 * 1000; // autosave only snapshots once per 5 minutes
+const readLocalRevisions = (articleId: string): Revision[] => {
+  try {
+    const raw = window.localStorage.getItem(REVISIONS_KEY(articleId));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+const writeLocalRevisions = (articleId: string, revisions: Revision[]) => {
+  try {
+    window.localStorage.setItem(REVISIONS_KEY(articleId), JSON.stringify(revisions.slice(0, MAX_LOCAL_REVISIONS)));
+  } catch {
+    // Storage full/unavailable (private browsing, quota) — losing future
+    // history snapshots is fine; it must never block the actual save.
+  }
+};
 // The browser throws a bare "Failed to fetch" when a request never reaches the
 // server at all (offline, DNS/CORS failure, or the function crashed before
 // responding) — that's different from an API error with a real message, so we
@@ -63,7 +87,7 @@ export default function ArticleEditor() {
   const tiptapRef = useRef<TiptapEditorHandle>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const autosaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveRef = useRef<((nextStatus?: string) => Promise<void>) | null>(null);
+  const saveRef = useRef<((nextStatus?: string, isAutosave?: boolean) => Promise<void>) | null>(null);
   const readBody = () => source;
 
   const loadArticles = useCallback(async () => {
@@ -126,8 +150,20 @@ export default function ArticleEditor() {
     void loadMedia(true);
     return data.url as string;
   };
-  const save = async (nextStatus = status) => {
-    setBusy(true); setNotice('Saving…');
+  // Snapshots the just-saved content into this article's local revision
+  // history. Autosaves are throttled (skipped if the last local snapshot
+  // is recent) so routine autosaving doesn't fill localStorage; an
+  // explicit Save/Publish/Schedule click always snapshots.
+  const snapshotLocalRevision = (articleId: string, snapshot: { title: string; excerpt: string; body_html: string }, isAutosave: boolean) => {
+    const existing = readLocalRevisions(articleId);
+    if (isAutosave && existing[0] && Date.now() - Date.parse(existing[0].created_at) < REVISION_THROTTLE_MS) return;
+    const entry: Revision = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...snapshot };
+    const next = [entry, ...existing].slice(0, MAX_LOCAL_REVISIONS);
+    writeLocalRevisions(articleId, next);
+    if (articleId === selectedId && revisionsOpen) setRevisions(next);
+  };
+  const save = async (nextStatus = status, isAutosave = false) => {
+    setBusy(true); setNotice(isAutosave ? 'Autosaving your changes…' : 'Saving…');
     const bodyHtml = readBody();
     const payload = { title, slug, excerpt, bodyHtml, status: nextStatus, seoTitle, seoDescription, canonicalUrl, featuredMediaId: featuredMediaId || null, editorId: editorId || null, categoryIds, scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null };
     try {
@@ -135,6 +171,7 @@ export default function ArticleEditor() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Save failed.');
       setSelectedId(data.id); setStatus(data.status); setSlug(data.slug); setSource(bodyHtml);
+      snapshotLocalRevision(data.id, { title, excerpt, body_html: bodyHtml }, isAutosave);
       const savedArticle: Article = { id: data.id, slug: data.slug, title, excerpt, status: data.status };
       setArticles(current => {
         const exists = current.some(article => article.id === savedArticle.id);
@@ -145,28 +182,21 @@ export default function ArticleEditor() {
     finally { setBusy(false); }
   };
   saveRef.current = save;
-  const loadRevisions = async () => {
+  const loadRevisions = () => {
     if (!selectedId) return;
     setRevisionsOpen(true);
-    try {
-      const response = await fetch(`/api/admin/articles/${encodeURIComponent(selectedId)}/revisions`, { cache: 'no-store' });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not load revision history.');
-      setRevisions(data.revisions || []);
-    } catch (e) { setNotice(describeError(e, 'Could not load revision history.')); }
+    setRevisions(readLocalRevisions(selectedId));
   };
-  const restoreRevision = async (revisionId: string) => {
+  const restoreRevision = (revisionId: string) => {
     if (!selectedId || !window.confirm('Restore this earlier version? Your current version will first be saved in revision history.')) return;
-    setBusy(true);
-    try {
-      const response = await fetch(`/api/admin/articles/${encodeURIComponent(selectedId)}/revisions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revisionId }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not restore revision.');
-      setTitle(data.article.title); setExcerpt(data.article.excerpt || ''); setSource(data.article.body_html || '');
-      setNotice('Revision restored. Save changes when you are ready.');
-      await loadRevisions();
-    } catch (e) { setNotice(describeError(e, 'Could not restore revision.')); }
-    finally { setBusy(false); }
+    const revision = readLocalRevisions(selectedId).find(r => r.id === revisionId);
+    if (!revision) { setNotice('That revision is no longer available in this browser.'); return; }
+    // Snapshot what's on screen right now before overwriting it, so the
+    // version being replaced isn't lost — matches the old server behavior.
+    snapshotLocalRevision(selectedId, { title, excerpt, body_html: source }, false);
+    setTitle(revision.title); setExcerpt(revision.excerpt || ''); setSource(revision.body_html || '');
+    setNotice('Revision restored. Save changes when you are ready.');
+    setRevisions(readLocalRevisions(selectedId));
   };
   const deleteArticle = async () => {
     if (!selectedId) return;
@@ -177,6 +207,7 @@ export default function ArticleEditor() {
       const response = await fetch(`/api/admin/articles/${encodeURIComponent(selectedId)}`, { method: 'DELETE' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Delete failed.');
+      try { window.localStorage.removeItem(REVISIONS_KEY(selectedId)); } catch { /* best-effort cleanup */ }
       setArticles(current => current.filter(article => article.id !== selectedId));
       reset();
       setNotice('Article permanently deleted.');
@@ -187,8 +218,7 @@ export default function ArticleEditor() {
     if (mode === 'preview' || busy || !title.trim() || !slug.trim()) return;
     if (autosaveRef.current) clearTimeout(autosaveRef.current);
     autosaveRef.current = setTimeout(() => {
-      setNotice('Autosaving your changes…');
-      void saveRef.current?.(status);
+      void saveRef.current?.(status, true);
     }, 2500);
     return () => { if (autosaveRef.current) clearTimeout(autosaveRef.current); };
   }, [title, slug, excerpt, source, status, seoTitle, seoDescription, canonicalUrl, selectedId, mode, categoryIds, scheduledAt, featuredMediaId, editorId]);
@@ -252,7 +282,7 @@ export default function ArticleEditor() {
         <section className="admin-panel"><h3>Article categories</h3><p className="admin-muted">Select every category that fits this article.</p><div className="admin-category-options">{categories.map(category => <label key={category.id}><input type="checkbox" checked={categoryIds.includes(category.id)} onChange={e => setCategoryIds(current => e.target.checked ? [...current, category.id] : current.filter(id => id !== category.id))} /><span>{category.name}</span></label>)}</div>{categories.length === 0 && <p className="admin-muted">No categories loaded. Apply migration 0007 and refresh.</p>}</section>
         <section className="admin-panel"><h3>Publication schedule</h3><p className="admin-muted">Choose a future date and time, then save with Scheduled status. Times use your device's local timezone.</p><label className="admin-field">Publish date and time<input type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} /></label><p className="admin-muted">The hosting scheduler must call the protected publishing endpoint regularly.</p></section>
       </div>
-      {selectedId && <section className="admin-panel admin-revisions-panel"><div className="admin-revisions-heading"><div><h3>Revision history</h3><p className="admin-muted">Review earlier saved versions and restore one when needed.</p></div><button type="button" className="button secondary small" onClick={() => revisionsOpen ? setRevisionsOpen(false) : void loadRevisions()}>{revisionsOpen ? 'Hide history' : 'View history'}</button></div>{revisionsOpen && <div className="admin-revision-list">{revisions.map(revision => <div className="admin-revision-item" key={revision.id}><div><strong>{revision.title || 'Untitled version'}</strong><span>{new Date(revision.created_at).toLocaleString()}</span><p>{(revision.excerpt || revision.body_html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')).slice(0, 160)}</p></div><button type="button" className="button secondary small" disabled={busy} onClick={() => void restoreRevision(revision.id)}>Restore</button></div>)}{revisions.length === 0 && <p className="admin-muted">No revisions available yet.</p>}</div>}</section>}
+      {selectedId && <section className="admin-panel admin-revisions-panel"><div className="admin-revisions-heading"><div><h3>Revision history</h3><p className="admin-muted">Review earlier saved versions and restore one when needed.</p></div><button type="button" className="button secondary small" onClick={() => revisionsOpen ? setRevisionsOpen(false) : loadRevisions()}>{revisionsOpen ? 'Hide history' : 'View history'}</button></div>{revisionsOpen && <div className="admin-revision-list">{revisions.map(revision => <div className="admin-revision-item" key={revision.id}><div><strong>{revision.title || 'Untitled version'}</strong><span>{new Date(revision.created_at).toLocaleString()}</span><p>{(revision.excerpt || revision.body_html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')).slice(0, 160)}</p></div><button type="button" className="button secondary small" disabled={busy} onClick={() => restoreRevision(revision.id)}>Restore</button></div>)}{revisions.length === 0 && <p className="admin-muted">No revisions available yet.</p>}</div>}</section>}
       <details className="admin-panel admin-seo-panel"><summary>SEO and social metadata</summary><div className="admin-seo-fields"><label className="admin-field">SEO title<input value={seoTitle} maxLength={180} onChange={e => setSeoTitle(e.target.value)} placeholder={title || 'Search result title'} /></label><label className="admin-field">SEO description<textarea value={seoDescription} maxLength={320} rows={3} onChange={e => setSeoDescription(e.target.value)} placeholder="Describe the article in search results" /></label><label className="admin-field">Canonical URL<input type="url" value={canonicalUrl} onChange={e => setCanonicalUrl(e.target.value)} placeholder="https://example.com/blog/article" /></label></div></details>
       <div className="admin-bottom-actions"><label className="admin-field">Publication status<select value={status} onChange={e => setStatus(e.target.value)}><option value="draft">Draft</option><option value="published">Published</option><option value="scheduled">Scheduled</option><option value="archived">Archived</option></select></label><button type="button" className="button" disabled={busy} onClick={() => save(status)}>Save changes</button></div>
     </div>
