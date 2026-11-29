@@ -18,7 +18,7 @@ export const getPublishedArticle = cache(async (slug: string) => {
   const db = getDatabase(); if (!db) return null;
   return db
     .prepare(
-      "SELECT a.id, a.slug, a.title, a.excerpt, a.body_html, a.published_at, a.updated_at, a.featured_media_id, a.seo_title, a.seo_description, a.canonical_url, e.slug AS editor_slug, e.display_name AS editor_name, e.credentials AS editor_credentials, e.avatar_url AS editor_avatar_url FROM articles a LEFT JOIN editors e ON e.id = a.editor_id AND e.status = 'active' WHERE a.slug = ? AND a.status = 'published' AND (a.published_at IS NULL OR datetime(a.published_at) <= CURRENT_TIMESTAMP) LIMIT 1"
+      "SELECT a.id, a.slug, a.title, a.excerpt, a.body_html, a.published_at, a.updated_at, a.featured_media_id, m.public_url AS featured_media_url, m.alt_text AS featured_media_alt, a.seo_title, a.seo_description, a.canonical_url, e.slug AS editor_slug, e.display_name AS editor_name, e.credentials AS editor_credentials, e.avatar_url AS editor_avatar_url FROM articles a LEFT JOIN editors e ON e.id = a.editor_id AND e.status = 'active' LEFT JOIN media_assets m ON m.id = a.featured_media_id WHERE a.slug = ? AND a.status = 'published' AND (a.published_at IS NULL OR datetime(a.published_at) <= CURRENT_TIMESTAMP) LIMIT 1"
     )
     .bind(slug)
     .first<Record<string, unknown>>();
