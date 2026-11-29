@@ -40,10 +40,21 @@ export async function POST(request: Request) {
   const bytes = await file.arrayBuffer();
   try {
     await bucket.put(key, bytes, { httpMetadata: { contentType: file.type, cacheControl: 'public, max-age=31536000, immutable' } });
-    const url = `${publicBase.replace(/\/$/, '')}/${key}`;
-    await db.prepare('INSERT INTO media_assets (id, object_key, public_url, mime_type, size_bytes, alt_text, caption, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(id, key, url, file.type, file.size, alt, caption, auth.user.id).run();
-    return Response.json({ id, url, alt, caption, mimeType: file.type, sizeBytes: file.size }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
-  } catch {
-    return jsonError('Upload could not be completed. Verify R2 and D1 configuration.', 500);
+  } catch (e) {
+    console.error('[media upload] R2 put failed:', e);
+    const reason = e instanceof Error ? e.message : 'unknown error';
+    return jsonError(`Could not upload the file to R2 storage (${reason}). Check R2_ENDPOINT, R2_BUCKET_NAME, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY.`, 502);
   }
+  const url = `${publicBase.replace(/\/$/, '')}/${key}`;
+  try {
+    await db.prepare('INSERT INTO media_assets (id, object_key, public_url, mime_type, size_bytes, alt_text, caption, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(id, key, url, file.type, file.size, alt, caption, auth.user.id).run();
+  } catch (e) {
+    console.error('[media upload] D1 insert failed:', e);
+    // The file made it to R2 but its record could not be saved — remove the
+    // orphaned object instead of leaving an unreferenced file behind.
+    try { await bucket.delete(key); } catch (cleanupError) { console.error('[media upload] cleanup after D1 failure also failed:', cleanupError); }
+    const reason = e instanceof Error ? e.message : 'unknown error';
+    return jsonError(`The file uploaded, but its record could not be saved to the database (${reason}). Check CLOUDFLARE_ACCOUNT_ID, D1_DATABASE_ID and CLOUDFLARE_API_TOKEN, and that migrations created the media_assets table.`, 502);
+  }
+  return Response.json({ id, url, alt, caption, mimeType: file.type, sizeBytes: file.size }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
 }
