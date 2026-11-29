@@ -1,6 +1,6 @@
 // File: DTECHNURSE-SITE-main/components/admin/article-editor.tsx
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 
 type Article = { id: string; slug: string; title: string; excerpt: string; body_html?: string; status: string; seo_title?: string | null; seo_description?: string | null; canonical_url?: string | null; featured_media_id?: string | null; editor_id?: string | null; published_at?: string | null; category_ids?: string[] };
 type Category = { id: string; name: string; slug: string; description: string };
@@ -53,6 +53,7 @@ export default function ArticleEditor() {
   const [uploadPreview, setUploadPreview] = useState('');
   const [alt, setAlt] = useState('');
   const [caption, setCaption] = useState('');
+  const [anchorBlock, setAnchorBlock] = useState<HTMLElement | null>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
   // Clicking a button outside the article body (e.g. a media library
@@ -68,6 +69,37 @@ export default function ArticleEditor() {
       savedRangeRef.current = selection.getRangeAt(0).cloneRange();
     }
   }, []);
+  // Mobile browsers (Android Chrome in particular) don't reliably preserve a
+  // Selection/Range across a blur the way desktop browsers do, so the caret
+  // position alone isn't trustworthy for touch users. As a more robust
+  // alternative, tapping anywhere in the article body marks that whole
+  // paragraph/block as the insertion point (visibly outlined), and inserts —
+  // plus "move up"/"move down" — act on that marked block directly via plain
+  // DOM methods instead of the Selection API.
+  const markAnchorBlock = useCallback((node: HTMLElement | null) => {
+    setAnchorBlock(current => {
+      if (current) current.classList.remove('admin-editor-block-selected');
+      if (node) node.classList.add('admin-editor-block-selected');
+      return node;
+    });
+  }, []);
+  const handleEditorClick = useCallback((e: MouseEvent<HTMLDivElement>) => {
+    captureSelection();
+    const editor = editorRef.current;
+    if (!editor) return;
+    let node = e.target as HTMLElement | null;
+    while (node && node.parentElement !== editor) node = node.parentElement;
+    if (node) markAnchorBlock(node);
+  }, [captureSelection, markAnchorBlock]);
+  const moveAnchorBlock = (direction: -1 | 1) => {
+    if (!anchorBlock?.parentElement) return;
+    const sibling = direction === -1 ? anchorBlock.previousElementSibling : anchorBlock.nextElementSibling;
+    if (!sibling) return;
+    if (direction === -1) anchorBlock.parentElement.insertBefore(anchorBlock, sibling);
+    else anchorBlock.parentElement.insertBefore(sibling, anchorBlock);
+    anchorBlock.scrollIntoView({ block: 'nearest' });
+    if (editorRef.current) setSource(editorRef.current.innerHTML);
+  };
   const fileRef = useRef<HTMLInputElement>(null);
   const autosaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveRef = useRef<((nextStatus?: string) => Promise<void>) | null>(null);
@@ -109,7 +141,7 @@ export default function ArticleEditor() {
   const reset = () => {
     setSelectedId(''); setTitle(''); setSlug(''); setSlugTouched(false); setExcerpt(''); setStatus('draft'); setSeoTitle(''); setSeoDescription(''); setCanonicalUrl(''); setFeaturedMediaId(''); setEditorId(''); setSource(''); setNewsletterNotice(''); setCategoryIds([]); setScheduledAt(''); setRevisions([]); setRevisionsOpen(false);
     if (editorRef.current) editorRef.current.innerHTML = '';
-    setMode('visual'); setNotice('New draft ready.');
+    setMode('visual'); setNotice('New draft ready.'); setAnchorBlock(null); savedRangeRef.current = null;
   };
   const openArticle = async (id: string) => {
     setBusy(true); setNotice('Loading article…');
@@ -120,13 +152,21 @@ export default function ArticleEditor() {
       const a: Article = data.article;
       setSelectedId(a.id); setTitle(a.title); setSlug(a.slug); setSlugTouched(true); setExcerpt(a.excerpt || ''); setStatus(a.status); setSeoTitle(a.seo_title || ''); setSeoDescription(a.seo_description || ''); setCanonicalUrl(a.canonical_url || ''); setFeaturedMediaId(a.featured_media_id || ''); setEditorId(a.editor_id || ''); setSource(a.body_html || ''); setCategoryIds(a.category_ids || []); setScheduledAt(a.published_at ? toLocalDateTime(a.published_at) : ''); setRevisions([]); setRevisionsOpen(false);
       if (editorRef.current) editorRef.current.innerHTML = a.body_html || '';
-      setMode('visual'); setNotice(`Loaded “${a.title}”.`); setNewsletterNotice('');
+      setMode('visual'); setNotice(`Loaded “${a.title}”.`); setNewsletterNotice(''); setAnchorBlock(null); savedRangeRef.current = null;
     } catch (e) { setNotice(describeError(e, 'Could not load article.')); }
     finally { setBusy(false); }
   };
   const insertHtml = (html: string) => {
     if (mode === 'source') { setSource(v => `${v}${html}`); return; }
     const editor = editorRef.current;
+    // A tapped/marked block is a plain DOM reference, not a Selection/Range,
+    // so it survives the blur caused by clicking a library thumbnail even on
+    // mobile browsers where Range restoration is unreliable. Prefer it.
+    if (anchorBlock && editor?.contains(anchorBlock)) {
+      anchorBlock.insertAdjacentHTML('afterend', html);
+      if (editor) setSource(editor.innerHTML);
+      return;
+    }
     editor?.focus();
     const selection = window.getSelection();
     // Prefer a genuinely live selection inside the editor; otherwise fall
@@ -162,6 +202,8 @@ export default function ArticleEditor() {
   const changeMode = (next: 'visual' | 'source' | 'preview') => {
     if (mode === 'visual' && editorRef.current) setSource(editorRef.current.innerHTML);
     if (next === 'visual' && editorRef.current) editorRef.current.innerHTML = source;
+    // The old DOM node (if any) is gone once innerHTML is rewritten above.
+    setAnchorBlock(null); savedRangeRef.current = null;
     setMode(next);
   };
   const save = async (nextStatus = status) => {
@@ -283,11 +325,12 @@ export default function ArticleEditor() {
       <label className="admin-field">URL slug<div className="admin-slug-field"><span>/blog/</span><input value={slug} maxLength={180} onChange={e => { setSlugTouched(true); setSlug(slugify(e.target.value)); }} placeholder="article-url" /></div></label>
       <label className="admin-field">Excerpt<textarea value={excerpt} maxLength={500} rows={3} onChange={e => setExcerpt(e.target.value)} placeholder="A short summary for article cards and search results" /></label>
       <div className="admin-editor-toolbar" role="toolbar" aria-label="Article formatting"><button type="button" onClick={() => command('bold')}><b>B</b></button><button type="button" onClick={() => command('italic')}><i>I</i></button><button type="button" onClick={() => command('underline')}><u>U</u></button><button type="button" onClick={() => command('formatBlock','h2')}>H2</button><button type="button" onClick={() => command('formatBlock','h3')}>H3</button><button type="button" onClick={() => command('insertUnorderedList')}>• List</button><button type="button" onClick={() => command('insertOrderedList')}>1. List</button><button type="button" onClick={() => { const url = window.prompt('Enter a link URL'); if (url && /^https?:\/\//i.test(url)) command('createLink', url); }}>Link</button><button type="button" onClick={() => command('formatBlock','blockquote')}>Quote</button><button type="button" onClick={() => command('undo')}>Undo</button><button type="button" onClick={() => command('redo')}>Redo</button><button type="button" onClick={() => changeMode('visual')}>Visual</button><button type="button" onClick={() => changeMode('source')}>HTML</button><button type="button" onClick={() => changeMode('preview')}>Preview</button></div>
-      {mode === 'visual' && <div ref={editorRef} className="admin-rich-editor" contentEditable suppressContentEditableWarning role="textbox" aria-label="Article body editor" aria-multiline="true" onInput={e => setSource(e.currentTarget.innerHTML)} onKeyUp={captureSelection} onMouseUp={captureSelection} onBlur={captureSelection} data-placeholder="Start writing your article here. Use the toolbar to format headings, lists, links and quotes." />}
+      {mode === 'visual' && <div ref={editorRef} className="admin-rich-editor" contentEditable suppressContentEditableWarning role="textbox" aria-label="Article body editor" aria-multiline="true" onInput={e => setSource(e.currentTarget.innerHTML)} onKeyUp={captureSelection} onMouseUp={captureSelection} onBlur={captureSelection} onClick={handleEditorClick} data-placeholder="Start writing your article here. Use the toolbar to format headings, lists, links and quotes." />}
+      {mode === 'visual' && <p className="admin-muted admin-anchor-hint">{anchorBlock ? 'A paragraph is marked (outlined below) — inserted images go right after it. Use Move up / Move down to reposition it.' : 'Tap any paragraph or image in the article to mark where the next inserted image should go.'}</p>}
       {mode === 'source' && <textarea className="admin-source-editor" aria-label="HTML source editor" value={source} onChange={e => setSource(e.target.value)} spellCheck={false} />}
       {mode === 'preview' && <article className="admin-article-preview"><h1>{title || 'Untitled article'}</h1>{excerpt && <p className="admin-preview-excerpt">{excerpt}</p>}<div dangerouslySetInnerHTML={{ __html: source }} /></article>}
       <div className="admin-editor-meta"><span>{words} words</span><span>About {readingMinutes} min read</span><span>Status: {status}</span></div>
-      <div className="admin-editor-grid"><section className="admin-panel"><h3>Media library</h3><p className="admin-muted">Select an existing image to insert it at the current cursor position.</p>{!mediaLoaded && <button type="button" className="button secondary small" disabled={mediaLoading} onClick={() => loadMedia()}>{mediaLoading ? 'Loading media…' : 'Load media library'}</button>}<div className="admin-media-grid">{media.map(m => <button type="button" key={m.id} title={m.alt_text || 'Insert image'} onClick={() => insertHtml(`<figure><img src="${m.public_url.replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" alt="${(m.alt_text || '').replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" loading="lazy" />${m.caption ? `<figcaption>${m.caption.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</figcaption>` : ''}</figure><p></p>`)}><img src={m.public_url} alt={m.alt_text || ''} /><span>{m.alt_text || 'Untitled image'}</span></button>)}</div>
+      <div className="admin-editor-grid"><section className="admin-panel"><h3>Media library</h3><p className="admin-muted">Tap a paragraph or image above to mark it, then select an image below to insert it right after that mark.</p><div className="form-row" role="group" aria-label="Reposition the marked block"><button type="button" className="button secondary small" disabled={!anchorBlock || !anchorBlock.previousElementSibling} onClick={() => moveAnchorBlock(-1)}>Move up</button><button type="button" className="button secondary small" disabled={!anchorBlock || !anchorBlock.nextElementSibling} onClick={() => moveAnchorBlock(1)}>Move down</button>{anchorBlock && <button type="button" className="button secondary small" onClick={() => markAnchorBlock(null)}>Clear mark</button>}</div>{!mediaLoaded && <button type="button" className="button secondary small" disabled={mediaLoading} onClick={() => loadMedia()}>{mediaLoading ? 'Loading media…' : 'Load media library'}</button>}<div className="admin-media-grid">{media.map(m => <button type="button" key={m.id} title={m.alt_text || 'Insert image'} onClick={() => insertHtml(`<figure><img src="${m.public_url.replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" alt="${(m.alt_text || '').replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" loading="lazy" />${m.caption ? `<figcaption>${m.caption.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</figcaption>` : ''}</figure><p></p>`)}><img src={m.public_url} alt={m.alt_text || ''} /><span>{m.alt_text || 'Untitled image'}</span></button>)}</div>
         <div className="admin-upload-form"><label className="admin-field">Upload image<input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={e => setUploadFile(e.target.files?.[0] || null)} /></label>{uploadPreview && <img className="admin-upload-preview" src={uploadPreview} alt="Selected image preview" />}<label className="admin-field">Alternative text<input value={alt} onChange={e => setAlt(e.target.value)} maxLength={300} placeholder="Describe the image for accessibility" /></label><label className="admin-field">Caption<input value={caption} onChange={e => setCaption(e.target.value)} maxLength={500} placeholder="Optional image caption" /></label><button type="button" className="button secondary small" disabled={busy || !uploadFile} onClick={upload}>Upload and insert image</button></div>
       </section><section className="admin-panel"><h3>Featured image</h3><p className="admin-muted">Choose an image for article cards and social previews. This does not replace images in the article body.</p><select value={featuredMediaId} onFocus={() => { if (!mediaLoaded) void loadMedia(); }} onChange={e => setFeaturedMediaId(e.target.value)}><option value="">{mediaLoaded ? 'No featured image' : 'Load images to choose'}</option>{media.map(m => <option key={m.id} value={m.id}>{m.alt_text || m.public_url.split('/').pop()}</option>)}</select>{featuredMediaId && media.find(m => m.id === featuredMediaId) && <img className="admin-featured-preview" src={media.find(m => m.id === featuredMediaId)?.public_url} alt={media.find(m => m.id === featuredMediaId)?.alt_text || ''} />}</section>
       <section className="admin-panel"><h3>Editor</h3><p className="admin-muted">Choose which editor's byline appears on this article. Manage editors from the Editors tab.</p><select value={editorId} onChange={e => setEditorId(e.target.value)}><option value="">No editor assigned</option>{editors.map(ed => <option key={ed.id} value={ed.id}>{ed.display_name}{ed.status === 'hidden' ? ' (hidden)' : ''}</option>)}</select></section></div>
