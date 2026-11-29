@@ -20,8 +20,15 @@ class R2HttpBucket implements ObjectBucket {
     const headers: Record<string, string> = {};
     if (options?.httpMetadata?.contentType) headers['Content-Type'] = options.httpMetadata.contentType;
     if (options?.httpMetadata?.cacheControl) headers['Cache-Control'] = options.httpMetadata.cacheControl;
+    // R2's S3-compatible PUT rejects a body with no explicit Content-Length
+    // (411 Length Required). Some runtimes won't infer and set this header
+    // for us from an ArrayBuffer body, so set it ourselves to be safe.
+    headers['Content-Length'] = String(value.byteLength);
     const res = await this.client.fetch(this.url(key), { method: 'PUT', body: value, headers });
-    if (!res.ok) throw new Error(`R2 put failed with status ${res.status}`);
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`R2 put failed with status ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`);
+    }
     return res;
   }
   async delete(key: string): Promise<unknown> {
